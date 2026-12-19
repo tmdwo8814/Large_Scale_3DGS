@@ -9,6 +9,8 @@ import torch.distributed as dist
 
 from matrixcity import CACHE, NUM_SAMPLES, OUTPUT
 
+BEST_CHECKPOINT = OUTPUT / "checkpoints/best.pt"
+
 
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -19,16 +21,19 @@ def arguments():
     cache.add_argument("--diagnose", action="store_true",
                        help="inspect frozen renders after caching --split val")
     train = jobs.add_parser("train")
-    train.add_argument("--steps", type=int, default=3000)
-    train.add_argument("--val-every", type=int, default=250)
-    train.add_argument("--seed", type=int, default=42)
-    train.add_argument("--resume", type=Path)
+    train_eval = jobs.add_parser("train_eval", help="train and evaluate the best validation checkpoint")
+    train_eval.set_defaults(checkpoint=BEST_CHECKPOINT, examples=0)
+    for command in (train, train_eval):
+        command.add_argument("--steps", type=int, default=3000)
+        command.add_argument("--val-every", type=int, default=250)
+        command.add_argument("--seed", type=int, default=42)
+        command.add_argument("--resume", type=Path)
     evaluate = jobs.add_parser("evaluate")
     evaluate.add_argument("--examples", type=int, default=3)
     benchmark = jobs.add_parser("benchmark")
     benchmark.add_argument("--warmup", type=int, default=5)
     for command in (evaluate, benchmark):
-        command.add_argument("--checkpoint", type=Path, default=OUTPUT / "checkpoints/best.pt")
+        command.add_argument("--checkpoint", type=Path, default=BEST_CHECKPOINT)
     args = parser.parse_args()
     if args.job == "cache" and args.diagnose and args.split != "val":
         parser.error("--diagnose requires --split val")
@@ -51,6 +56,36 @@ def cache_scenes(args, rank, world):
             print(f"rank {rank}: {path.name}", flush=True)
 
 
+def check_cache():
+    """Check the expected filenames without reading all the cached tensors again."""
+    from scene import cache_path
+
+    for split, count in NUM_SAMPLES.items():
+        paths = (cache_path(split, i) for i in range(count))
+        missing = [p for p in paths if not p.is_file() or p.stat().st_size == 0]
+        if missing:
+            raise FileNotFoundError(f"{len(missing)} missing or empty {split} files, first: {missing[0]}")
+        print(f"Cache files OK {split}={count}", flush=True)
+
+
+def run_training(args, rank, world):
+    from train import train
+
+    if args.job == "train_eval" and rank == 0:
+        check_cache()
+    torch.manual_seed(args.seed)
+    train(args, rank, world)
+    if args.job == "train_eval":
+        from evaluate import evaluate
+
+        # Rank zero writes best.pt after the validation all-reduce.
+        if world > 1:
+            dist.barrier()
+        if rank == 0:
+            print(f"Training complete. Evaluating {args.checkpoint}", flush=True)
+        evaluate(args, rank, world)
+
+
 def main():
     args = arguments()
     rank = int(os.environ.get("RANK", 0))
@@ -70,10 +105,8 @@ def main():
             if args.job == "cache":
                 from validation import diagnose
                 diagnose(rank, world)
-            elif args.job == "train":
-                from train import train
-                torch.manual_seed(args.seed)
-                train(args, rank, world)
+            elif args.job in ("train", "train_eval"):
+                run_training(args, rank, world)
             elif args.job == "evaluate":
                 from evaluate import evaluate
                 evaluate(args, rank, world)

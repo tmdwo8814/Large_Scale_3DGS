@@ -3,10 +3,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import run
 from metrics import psnr, reconstruction_loss, ssim
 from report import STRATEGIES, TABLE2, aggregate, report
 from train import sample_indices
@@ -19,6 +21,49 @@ def mock_scores():
 
 
 class TestTrainingAndReports(unittest.TestCase):
+    def test_cache_check(self):
+        with tempfile.TemporaryDirectory() as folder, patch("scene.CACHE", Path(folder)), \
+                patch.object(run, "NUM_SAMPLES", {"train": 1, "val": 1, "test": 1}):
+            for split in run.NUM_SAMPLES:
+                path = Path(folder) / split / f"{split}_0000.pt"
+                path.parent.mkdir()
+                path.write_bytes(b"sample")
+            run.check_cache()
+            path.write_bytes(b"")
+            with self.assertRaisesRegex(FileNotFoundError, "test_0000.pt"):
+                run.check_cache()
+            path.rename(path.with_suffix(".part"))
+            with self.assertRaisesRegex(FileNotFoundError, "test_0000.pt"):
+                run.check_cache()
+
+    def test_train_eval(self):
+        with patch.object(sys, "argv", ["run.py", "train_eval"]):
+            args = run.arguments()
+        self.assertEqual((args.steps, args.val_every, args.seed), (3000, 250, 42))
+        events = []
+        with patch.object(run, "check_cache", side_effect=lambda: events.append("cache")), \
+                patch("train.train", side_effect=lambda *a: events.append("train")) as train, \
+                patch.object(run.dist, "barrier", side_effect=lambda: events.append("sync")), \
+                patch("evaluate.evaluate", side_effect=lambda *a: events.append("evaluate")) as evaluate:
+            run.run_training(args, rank=0, world=4)
+            self.assertEqual(events, ["cache", "train", "sync", "evaluate"])
+            eval_args, rank, world = evaluate.call_args.args
+            self.assertEqual((eval_args.checkpoint, rank, world),
+                             (run.OUTPUT / "checkpoints/best.pt", 0, 4))
+            train.side_effect = RuntimeError("training failed")
+            with self.assertRaisesRegex(RuntimeError, "training failed"):
+                run.run_training(args, rank=0, world=4)
+            evaluate.assert_called_once()
+
+    def test_train_only(self):
+        with patch.object(sys, "argv", ["run.py", "train"]), patch.object(run, "check_cache") as check, \
+                patch("train.train") as train, patch("evaluate.evaluate") as evaluate:
+            args = run.arguments()
+            run.run_training(args, rank=0, world=1)
+            train.assert_called_once_with(args, 0, 1)
+            check.assert_not_called()
+            evaluate.assert_not_called()
+
     def test_four_workers(self):
         shards = [list(range(rank, 171, 4)) for rank in range(4)]
         self.assertEqual(list(map(len, shards)), [43, 43, 43, 42])
@@ -45,7 +90,9 @@ class TestTrainingAndReports(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             directory = report(folder, "test", rows=rows)
             with (directory / "table2.csv").open() as f:
-                self.assertTrue(all(row["latency_ms"] == "" for row in csv.DictReader(f)))
+                reader = csv.DictReader(f)
+                self.assertEqual(reader.fieldnames, ["method", "hr_pct", "psnr", "ssim", "lpips"])
+                self.assertEqual(len(list(reader)), 5)
             times = [dict(method=method, ms=20.) for method in TABLE2]
             report(folder, "test", latencies=times)
             with (directory / "table2.csv").open() as f:

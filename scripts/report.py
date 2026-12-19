@@ -60,7 +60,13 @@ def report(directory, checkpoint_id, rows=None, latencies=None, count=171):
             timing = {LABELS[m]: mean(float(r["ms"]) for r in times if r["method"] == m)
                       for m in TABLE2}
         with quality_path.open(encoding="utf-8") as stream:
-            table2 = [dict(r, latency_ms=timing.get(r["method"], "")) for r in csv.DictReader(stream)]
+            table2 = list(csv.DictReader(stream))
+        if timing:
+            for row in table2:
+                row["latency_ms"] = timing[row["method"]]
         save_csv(directory / "table2.csv", table2)
     print("Results:", directory, flush=True)
+    if rows is not None:
+        for name in ("table1.csv", "table2.csv"):
+            print(name, (directory / name).read_text(encoding="utf-8"), sep="\n", flush=True)
     return directory
