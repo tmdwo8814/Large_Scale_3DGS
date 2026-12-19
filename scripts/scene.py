@@ -14,6 +14,8 @@ GAUSSIAN_FIELDS = ("means", "rotations", "scales", "opacities", "harmonics")
 DA3_REV = "3d835ec1a5802d64a8b8b15f817a1ab54809bfe4"
 PROTOCOL = f"v1:{DATA_REV}:{MODEL_REV}:{DA3_REV}:" + hashlib.sha256(
     SPLITS.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+# The DA3 cache stores unranked scores and remains valid across allocation changes.
+ADAPTER_PROTOCOL = f"{PROTOCOL}:local-3x4-k3:random-full"
 
 
 def load_model():

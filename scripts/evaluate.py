@@ -11,13 +11,13 @@ from metrics import lpips_network, measure, target_rgb
 from refinement import RefinementAdapter, select
 from report import STRATEGIES, TABLE2, report
 from samples import detail_scores, load_sample
-from scene import PROTOCOL, load_model, predict, render
+from scene import ADAPTER_PROTOCOL, load_model, predict, render
 
 
 def load_adapter(path):
     data = torch.load(path, map_location="cpu", weights_only=True)
-    if data["protocol"] != PROTOCOL:
-        raise ValueError("Checkpoint is from a different split or model")
+    if data["protocol"] != ADAPTER_PROTOCOL:
+        raise ValueError("Expected a Local Top-K checkpoint trained on this split and model")
     net = RefinementAdapter()
     net.load_state_dict(data["adapter"])
     with path.open("rb") as stream:

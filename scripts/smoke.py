@@ -3,15 +3,15 @@
 import argparse
 
 import numpy as np
+import torch
 from PIL import Image
 
 from matrixcity import OUTPUT, SOURCES
+from refinement import BUDGET, RefinementAdapter, geometry_score, local_topk
 from samples import detail_scores, load_sample
 
 
 def run_gpu(output, hr, lr, scores, ctx, target, target_fov):
-    import torch
-    from refinement import RefinementAdapter, geometry_score
     from scene import load_model, predict, render
 
     model = load_model()
@@ -25,7 +25,7 @@ def run_gpu(output, hr, lr, scores, ctx, target, target_fov):
         scene["hr"] = torch.from_numpy(hr).cuda()
         consistency = geometry_score(scene["depth"], scene["K"], scene["w2c"])
         combined = torch.from_numpy(scores).cuda() * consistency
-        chosen = torch.argsort(combined.flatten(), descending=True, stable=True)[:216]
+        chosen = local_topk(combined)
         if not torch.isfinite(combined).all() or combined.max() <= 0:
             raise ValueError("No valid multi-view patch scores. Check predicted poses and depths.")
         net = RefinementAdapter().cuda().eval()
@@ -33,7 +33,7 @@ def run_gpu(output, hr, lr, scores, ctx, target, target_fov):
         torch.testing.assert_close(corrected, image, rtol=1e-4, atol=1e-5)
         np.savez(output / "allocation.npz", C=consistency.cpu().numpy(),
                  S=combined.cpu().numpy(), top216=chosen.cpu().numpy())
-        print("Zero residual render OK, selected 216/864")
+        print(f"Zero residual render OK, selected {chosen.numel()}/{combined.numel()}")
         rgb = image[0].permute(1, 2, 0).mul(255).round().byte().cpu().numpy()
         Image.fromarray(rgb).save(output / "baseline.png")
         np.savez(output / "geometry.npz", depth=scene["depth"].cpu().numpy(),
@@ -50,17 +50,17 @@ def main():
     args = parser.parse_args()
     name, hr, lr, gt, ctx, target, target_fov = load_sample(args.split, args.index)
     scores = detail_scores(hr, lr)
-    top = np.argsort(-scores.ravel(), kind="stable")[:216]
+    top = local_topk(torch.from_numpy(scores)).numpy()
     if (hr.shape != (6, 504, 896, 3) or lr.shape != (6, 252, 448, 3)
             or gt.shape != (504, 896, 3) or scores.shape != (6, 9, 16)
-            or not np.isfinite(scores).all() or len(np.unique(top)) != 216):
+            or not np.isfinite(scores).all() or len(np.unique(top)) != BUDGET):
         raise ValueError("Unexpected sample or patch layout")
     output = OUTPUT / name
     output.mkdir(exist_ok=True, parents=True)
     np.savez(output / "detail.npz", E=scores, top216=top)
     Image.fromarray(gt).save(output / "target.png")
     print(f"HR={hr.shape} LR={lr.shape} target={gt.shape}")
-    print(f"CPU OK, detail-only patches={len(top)}/{scores.size}, outputs/{name}/")
+    print(f"CPU OK, local detail-only patches={len(top)}/{scores.size}, {output}")
     if args.gpu:
         run_gpu(output, hr, lr, scores, ctx, target, target_fov)
 

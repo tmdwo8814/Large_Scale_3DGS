@@ -10,7 +10,7 @@ from torch.nn.parallel import DistributedDataParallel
 from matrixcity import NUM_SAMPLES, OUTPUT
 from metrics import psnr, reconstruction_loss, target_rgb
 from refinement import RefinementAdapter, select
-from scene import PROTOCOL, atomic_save, get_scene, render
+from scene import ADAPTER_PROTOCOL, atomic_save, get_scene, render
 
 
 def sample_indices(step, world, seed):
@@ -45,16 +45,19 @@ def train(args, rank, world):
     best, start = -math.inf, 0
     if args.resume:
         state = torch.load(args.resume, map_location="cpu", weights_only=True)
-        if (state["protocol"], state["world"], state["seed"]) != (PROTOCOL, world, args.seed):
-            raise ValueError("Resume with the original split, GPU count and random seed")
+        if (state["protocol"], state["world"], state["seed"]) != (ADAPTER_PROTOCOL, world, args.seed):
+            raise ValueError("Resume a Local Top-K run with the original split, GPU count and seed")
         net.load_state_dict(state["adapter"])
         optimizer.load_state_dict(state["optimizer"])
         best, start = state["best"], state["step"]
-    elif (folder / "last.pt").exists():
+    elif (folder / "last.pt").exists() or (folder / "best.pt").exists():
         raise FileExistsError("Resume with --resume or use a different RA_OUTPUT directory")
     if args.steps <= start:
         raise ValueError("The requested total number of steps has already been reached")
 
+    if rank == 0:
+        print(f"Local Top-K: 3 of 12 patches per region, alternating Random and Full HR. "
+              f"Checkpoints: {folder}", flush=True)
     begin = time.monotonic()
     for step in range(start, args.steps):
         index = sample_indices(step, world, args.seed)[rank]
@@ -79,7 +82,7 @@ def train(args, rank, world):
             if rank == 0:
                 state = dict(adapter=net.state_dict(), optimizer=optimizer.state_dict(),
                              step=done, best=best, val_psnr=score, seed=args.seed,
-                             world=world, protocol=PROTOCOL)
+                             world=world, protocol=ADAPTER_PROTOCOL)
                 if improved:
                     atomic_save(state, folder / "best.pt")
                 atomic_save(state, folder / "last.pt")

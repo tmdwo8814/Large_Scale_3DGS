@@ -9,10 +9,12 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import run
+from evaluate import load_adapter
 from metrics import psnr, reconstruction_loss, ssim
+from refinement import RefinementAdapter
 from report import STRATEGIES, TABLE2, aggregate, report
-from train import sample_indices
-from scene import atomic_save
+from train import sample_indices, train
+from scene import ADAPTER_PROTOCOL, PROTOCOL, atomic_save
 
 
 def mock_scores():
@@ -63,6 +65,21 @@ class TestTrainingAndReports(unittest.TestCase):
             train.assert_called_once_with(args, 0, 1)
             check.assert_not_called()
             evaluate.assert_not_called()
+
+    def test_local_checkpoint_is_separate_from_cache_protocol(self):
+        with tempfile.TemporaryDirectory() as folder, patch("torch.nn.Module.cuda", lambda net: net):
+            path = Path(folder) / "last.pt"
+            state = dict(protocol=PROTOCOL, world=1, seed=42, adapter=RefinementAdapter().state_dict())
+            atomic_save(state, path)
+            with self.assertRaisesRegex(ValueError, "Local Top-K"):
+                load_adapter(path)
+            with patch.object(sys, "argv", ["run.py", "train", "--resume", str(path)]):
+                with self.assertRaisesRegex(ValueError, "Local Top-K"):
+                    train(run.arguments(), rank=0, world=1)
+            state["protocol"] = ADAPTER_PROTOCOL
+            atomic_save(state, path)
+            net, _ = load_adapter(path)
+            self.assertFalse(net.training)
 
     def test_four_workers(self):
         shards = [list(range(rank, 171, 4)) for rank in range(4)]

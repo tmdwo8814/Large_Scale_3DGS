@@ -4,7 +4,11 @@ import torch
 from torch import nn
 
 PATCH = 28
-N_PATCHES = 6 * 9 * 16
+VIEWS, ROWS, COLS = 6, 9, 16
+REGION_H, REGION_W = 3, 4
+REGION_SIZE = REGION_H * REGION_W
+PER_REGION = REGION_SIZE // 4
+N_PATCHES = VIEWS * ROWS * COLS
 BUDGET = N_PATCHES // 4
 
 
@@ -44,6 +48,19 @@ def geometry_score(depth, k, w2c, threshold=0.05):
     return pool(hits) / pool(count).clamp_min(1)
 
 
+def local_topk(scores, quartile=4):
+    """Return flat (view, row, column) IDs for one quartile in each 3x4 region."""
+    if scores.shape != (VIEWS, ROWS, COLS) or quartile not in (1, 2, 3, 4):
+        raise ValueError("Expected 6x9x16 patch scores and a quartile from 1 to 4")
+    ids = torch.arange(N_PATCHES, device=scores.device)
+    ids = ids.view(VIEWS, ROWS // REGION_H, REGION_H, COLS // REGION_W, REGION_W)
+    regions = ids.transpose(2, 3).reshape(-1, REGION_SIZE)
+    # Stable sorting keeps row-major tie breaking identical for Q4 and Detail-only.
+    order = torch.argsort(scores.flatten()[regions], dim=1, descending=True, stable=True)
+    start = (4 - quartile) * PER_REGION
+    return regions.gather(1, order[:, start:start + PER_REGION]).flatten()
+
+
 def select(method, scene, seed=0):
     device = scene["hr"].device
     if method == "baseline":
@@ -52,15 +69,15 @@ def select(method, scene, seed=0):
         return torch.arange(N_PATCHES, device=device)
     if method == "random":
         rng = torch.Generator(device=device).manual_seed(seed)
-        return torch.randperm(N_PATCHES, device=device, generator=rng)[:BUDGET]
+        # A random permutation gives each region a uniform order without ties.
+        ranks = torch.randperm(N_PATCHES, device=device, generator=rng)
+        return local_topk(ranks.view(VIEWS, ROWS, COLS))
     score = scene["detail"]
     if method == "ours":
         score = score * geometry_score(scene["depth"], scene["K"], scene["w2c"])
     elif method not in ("detail", "q1", "q2", "q3", "q4"):
         raise ValueError(f"Unknown strategy: {method}")
-    order = torch.argsort(score.flatten(), descending=True, stable=True)
-    start = (4 - int(method[1])) * BUDGET if method.startswith("q") else 0
-    return order[start:start + BUDGET]
+    return local_topk(score, int(method[1]) if method.startswith("q") else 4)
 
 
 def patch_inputs(hr, indices):
