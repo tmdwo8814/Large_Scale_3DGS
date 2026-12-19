@@ -16,6 +16,8 @@ def arguments():
     cache = jobs.add_parser("cache")
     cache.add_argument("--split", choices=["all", *NUM_SAMPLES], default="all")
     cache.add_argument("--rebuild", action="store_true")
+    cache.add_argument("--diagnose", action="store_true",
+                       help="inspect frozen renders after caching --split val")
     train = jobs.add_parser("train")
     train.add_argument("--steps", type=int, default=3000)
     train.add_argument("--val-every", type=int, default=250)
@@ -27,7 +29,10 @@ def arguments():
     benchmark.add_argument("--warmup", type=int, default=5)
     for command in (evaluate, benchmark):
         command.add_argument("--checkpoint", type=Path, default=OUTPUT / "checkpoints/best.pt")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.job == "cache" and args.diagnose and args.split != "val":
+        parser.error("--diagnose requires --split val")
+    return args
 
 
 def cache_scenes(args, rank, world):
@@ -58,11 +63,14 @@ def main():
           f"peak memory will be reported at completion", flush=True)
     if args.job == "cache":
         cache_scenes(args, rank, world)
-    else:
+    if args.job != "cache" or args.diagnose:
         if world > 1:
             dist.init_process_group("nccl")
         try:
-            if args.job == "train":
+            if args.job == "cache":
+                from validation import diagnose
+                diagnose(rank, world)
+            elif args.job == "train":
                 from train import train
                 torch.manual_seed(args.seed)
                 train(args, rank, world)

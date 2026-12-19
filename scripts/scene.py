@@ -52,14 +52,20 @@ def predict(model, lr, ctx, target, target_fov):
     return scene
 
 
-def render(scene, changes=None):
+def render_raw(scene, changes=None, background=None):
+    """Leave RGB unclipped so a background test can measure transmittance."""
     from depth_anything_3.model.utils.gs_renderer import render_3dgs
     from depth_anything_3.specs import Gaussians
 
     values = scene if changes is None else {**scene, **changes}
     gs = Gaussians(**{key: values[key].unsqueeze(0) for key in GAUSSIAN_FIELDS})
-    rgb, _ = render_3dgs(scene["target_w2c"][None], scene["target_k"][None], HR[::-1], gs)
-    return rgb.clamp(0, 1)
+    rgb, _ = render_3dgs(scene["target_w2c"][None], scene["target_k"][None], HR[::-1], gs,
+                         background_color=background)
+    return rgb
+
+
+def render(scene, changes=None):
+    return render_raw(scene, changes).clamp(0, 1)
 
 
 def atomic_save(obj, path):
