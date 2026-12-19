@@ -1,0 +1,9 @@
+# Python 3.11 / Linux x86_64 / RTX 6000 Ada. Use PyTorch's cu121 index.
+torch==2.5.1
+torchvision==0.20.1
+xformers==0.0.28.post3
+numpy==1.26.4
+opencv-python==4.10.0.84
+huggingface-hub==0.36.0
+setuptools>=70,<81
+lpips==0.1.4
